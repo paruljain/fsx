@@ -54,7 +54,7 @@
     <var name="Brake Left Position" type="double"/>
     <var name="Brake Right Position" type="double"/>
 
-    <!-- Events. These are transmitted to FSX to control the aircraft -->
+    <!-- Events. These are transmitted to Microsoft Flight Simulator to control the aircraft -->
 
     <eventid name="AUTOPILOT_ON"/>
     <eventid name="AUTOPILOT_OFF"/>

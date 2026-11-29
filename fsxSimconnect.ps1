@@ -1,99 +1,58 @@
-# Path where script is located
-$scriptPath = Split-Path -parent $MyInvocation.MyCommand.Definition
+param(
+    [string]$SdkPath = $env:MSFS_SDK
+)
 
-# If running on 64 bit OS make sure that 32 bit version of PowerShell is being used
-if ((Get-WMIObject win32_OperatingSystem).OsArchitecture -match '64-bit') {
-    if ([System.Diagnostics.Process]::GetCurrentProcess().Path -notmatch '\\syswow64\\') {
-        throw 'Please run this script with 32-bit version of PowerShell'
+if (-not [Environment]::Is64BitProcess -or $env:OS -ne 'Windows_NT') {
+    throw 'Run this script in 64-bit PowerShell on Windows.'
+}
+
+function disconnect-fsx {
+    $global:fsxConnected = $false
+    $global:sim = $null
+    if ($global:fsxTimer) {
+        $global:fsxTimer.Dispose()
+        $global:fsxTimer = $null
+        Unregister-Event -SourceIdentifier Fsx.SimConnect.Poll -ErrorAction SilentlyContinue
+        Get-Job -Name Fsx.SimConnect.Poll -ErrorAction SilentlyContinue | Remove-Job -Force
+    }
+    if ($global:fsx) {
+        $connection = $global:fsx
+        $global:fsx = $null
+        $connection.Dispose()
     }
 }
 
-# Make sure that SP2 SIMCONNECT DLL is available
-$ref = @($env:windir + '\assembly\GAC_32\Microsoft.FlightSimulator.SimConnect\10.0.61259.0__31bf3856ad364e35\Microsoft.FlightSimulator.SimConnect.dll')
-if (!(Test-Path $ref)) {
-    throw "Cannot find $ref. Make sure FSX SP2 is installed"
+if ($global:fsxConnected) { return }
+disconnect-fsx
+
+if (-not $SdkPath) {
+    throw 'Install the MSFS 2020 SDK and set MSFS_SDK or pass -SdkPath to its install directory.'
 }
 
-[System.Reflection.Assembly]::LoadFrom($ref) | Out-Null
-
-try { $config = [xml](gc "$scriptPath\fsx.xml") }
-catch { throw 'Unable to find fsx.xml in script folder, or fsx.xml not in proper xml form' }
-
-
-if (-not ('DataRequests' -as [type])) {
-Add-Type -TypeDefinition @"
-public enum DataRequests
-    {
-        Request1
+$libraryPath = Join-Path $SdkPath 'SimConnect SDK\lib'
+$managedPath = Join-Path $libraryPath 'managed\Microsoft.FlightSimulator.SimConnect.dll'
+foreach ($dll in @($managedPath, (Join-Path $libraryPath 'SimConnect.dll'))) {
+    if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
+        throw "Missing $dll. Point -SdkPath or MSFS_SDK to the MSFS 2020 SDK install directory."
     }
-"@
 }
 
-
-if (-not ('Definitions' -as [type])) {
-Add-Type -TypeDefinition @"
-public enum Definitions
-    {
-        Struct1,
-        Init
-    }
-"@
+# The managed wrapper depends on the native DLL in the parent directory.
+$originalPath = $env:Path
+try {
+    $env:Path = "$(Convert-Path -LiteralPath $libraryPath);$originalPath"
+    [Reflection.Assembly]::LoadFrom((Convert-Path -LiteralPath $managedPath)) | Out-Null
+}
+finally {
+    $env:Path = $originalPath
 }
 
-if (-not ('Struct1' -as [type])) {
-    $type = 'using System.Runtime.InteropServices;'
-    $type += '[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi, Pack = 1)]'
-    $type += 'public struct Struct1 {'
- 
-    foreach ($var in $config.fsx.var) {
-        $var.type = $var.type.ToLower()
-        if ($var.type -eq 'string') { $type += "[MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]" }
-        $type += "public " + $var.type + ' ' + ($var.name -replace '[\s,:]','_') + ";"
-    }
+$config = [xml](Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fsx.xml') -Raw -ErrorAction Stop)
+$variables = @($config.SelectNodes('/fsx/var'))
+$events = @($config.SelectNodes('/fsx/eventid'))
+if ($variables.Count -eq 0) { throw 'fsx.xml must define at least one simulation variable.' }
 
-    $type += '}'
-    Add-Type -TypeDefinition $type
-}
-
-
-if (-not ('EventId' -as [type])) {
-    $type = 'public enum EventId {'
-    foreach ($eventid in $config.fsx.eventid) {
-        $type += $eventid.name.ToUpper() + ","
-    }
-    $type += '}'
-    Add-Type -TypeDefinition $type
-}
-
-if (-not ('Groups' -as [type])) {
-Add-Type -TypeDefinition @"
-   public enum Groups
-   {
-      group1
-   }
-"@
-}
- 
-function transmit([EventId]$eventId, [int32]$param=0) {
-    [uint32]$newParam = 0
-    if ($param -lt 0) { $newParam = convert-IntToUint $param } else { $newParam = $param }
-    $global:fsx.TransmitClientEvent(0, $eventId, $newParam, [Groups]::group1, 
-        [Microsoft.FlightSimulator.SimConnect.SIMCONNECT_EVENT_FLAG]::GROUPID_IS_PRIORITY)
-}
-
-function convert-IntToUint([int32]$number) {
-    $bytes = [bitconverter]::GetBytes($number)
-    [bitconverter]::ToUInt32($bytes, 0)
-}
-
-try { $global:fsx = New-Object Microsoft.FlightSimulator.SimConnect.SimConnect('PowerShell', 0, 1026, $null, 0) }
-catch { throw 'Unable to connect to FSX. Please make sure FSX is started' }
-
-[EventId].GetEnumValues() | % { 
-    $global:fsx.MapClientEventToSimEvent($_, $_.ToString())
-}
-
-$dataDefTypeMap = @{
+$dataTypes = @{
     string = [Microsoft.FlightSimulator.SimConnect.SIMCONNECT_DATATYPE]::STRING256
     int = [Microsoft.FlightSimulator.SimConnect.SIMCONNECT_DATATYPE]::INT32
     long = [Microsoft.FlightSimulator.SimConnect.SIMCONNECT_DATATYPE]::INT64
@@ -101,47 +60,118 @@ $dataDefTypeMap = @{
     double = [Microsoft.FlightSimulator.SimConnect.SIMCONNECT_DATATYPE]::FLOAT64
 }
 
-foreach ($var in $config.fsx.var) {
-    $var.type = $var.type.ToLower()
-    if ($dataDefTypeMap.ContainsKey($var.type)) {
-        $global:fsx.AddToDataDefinition([Definitions]::Struct1, $var.name, $var.unit, $dataDefTypeMap[$var.type], 0, [Microsoft.FlightSimulator.SimConnect.SimConnect]::SIMCONNECT_UNUSED)
+$fields = foreach ($variable in $variables) {
+    $type = ([string]$variable.type).ToLowerInvariant()
+    $field = $variable.name -replace '[\s,:]', '_'
+    if (-not $dataTypes.ContainsKey($type)) { throw "Unknown type '$type' for $($variable.name) in fsx.xml." }
+    if ($field -notmatch '^[a-zA-Z_][a-zA-Z0-9_]*$') { throw "Invalid variable name '$($variable.name)' in fsx.xml." }
+    if ($type -eq 'string') { '[MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]' }
+    "public $type @$field;"
+}
+
+$eventNames = foreach ($event in $events) {
+    $name = ([string]$event.name).ToUpperInvariant()
+    if ($name -notmatch '^[A-Z_][A-Z0-9_]*$') { throw "Invalid event name '$name' in fsx.xml." }
+    $name
+}
+
+$schema = @"
+using System.Runtime.InteropServices;
+
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi, Pack = 1)]
+public struct Struct1 {
+    $($fields -join [Environment]::NewLine)
+}
+
+public enum EventId : uint {
+    $($eventNames -join ', ')
+}
+
+public enum FsxDataId : uint { Aircraft }
+public enum FsxPriority : uint { Highest = 1 }
+"@
+if ('Struct1' -as [type]) {
+    if ($global:fsxSchema -ne $schema) {
+        throw 'The SimConnect schema changed. Start a fresh PowerShell session to reload fsx.xml.'
     }
-    else { throw 'Error: fsx.xml: The Type for variable ' + $var.name + ' is not recognized' }
+}
+else {
+    Add-Type -ErrorAction Stop -TypeDefinition $schema
+    $global:fsxSchema = $schema
 }
 
-# Many thanks to Lee Holmes for the following three lines that enables calling generic SIMCONNECT function from PowerShell
-# http://www.leeholmes.com/blog/2006/08/18/creating-generic-types-in-powershell/
-$method = [Microsoft.FlightSimulator.SimConnect.SimConnect].GetMethod('RegisterDataDefineStruct')
-$closedMethod = $method.MakeGenericMethod([Struct1])
-$closedMethod.Invoke($global:fsx, [Definitions]::Struct1)
+function transmit([EventId]$eventId, [int32]$param = 0) {
+    if (-not $global:fsxConnected) { throw 'SimConnect is disconnected.' }
+    if (-not [Enum]::IsDefined([EventId], $eventId)) { throw "Unknown SimConnect event '$eventId'." }
 
-$global:fsxConnected = $true
+    # SimConnect accepts a DWORD. Preserve the bit pattern of negative axis values.
+    $data = [BitConverter]::ToUInt32([BitConverter]::GetBytes($param), 0)
+    $global:fsx.TransmitClientEvent(
+        [Microsoft.FlightSimulator.SimConnect.SimConnect]::SIMCONNECT_OBJECT_ID_USER,
+        $eventId, $data, [FsxPriority]::Highest,
+        [Microsoft.FlightSimulator.SimConnect.SIMCONNECT_EVENT_FLAG]::GROUPID_IS_PRIORITY)
+}
+
 $global:fsxError = $false
-Unregister-Event *
-Register-ObjectEvent -InputObject $global:fsx -EventName OnRecvException -Action { $global:fsxError = $true } | out-null
-Register-ObjectEvent -InputObject $global:fsx -EventName OnRecvQuit -Action { $global:fsxConnected = $false } | out-null
-Register-ObjectEvent -InputObject $global:fsx -EventName OnRecvSimobjectData -Action { try { $global:sim = $args.dwData[0] } catch {} } | out-null
+$global:fsxServer = $null
+try {
+    $global:fsx = [Microsoft.FlightSimulator.SimConnect.SimConnect]::new('fsx PowerShell API', [IntPtr]::Zero, 0, $null, 0)
+    $global:fsx.add_OnRecvOpen({
+        param($sender, $message)
+        $global:fsxServer = $message
+    })
+    $global:fsx.add_OnRecvException({
+        param($sender, $message)
+        $global:fsxError = $true
+        $exception = [Microsoft.FlightSimulator.SimConnect.SIMCONNECT_EXCEPTION]$message.dwException
+        Write-Warning "SimConnect reported $exception (packet $($message.dwSendID), index $($message.dwIndex))."
+    })
+    $global:fsx.add_OnRecvQuit({
+        $global:fsxConnected = $false
+        $global:sim = $null
+    })
+    $global:fsx.add_OnRecvSimobjectData({
+        param($sender, $message)
+        if ($message.dwRequestID -eq [FsxDataId]::Aircraft -and $message.dwData.Length) {
+            $global:sim = $message.dwData[0]
+        }
+    })
 
-$global:fsx.RequestDataOnSimObject([DataRequests]::Request1, [Definitions]::Struct1, [Microsoft.FlightSimulator.SimConnect.SimConnect]::SIMCONNECT_OBJECT_ID_USER, [Microsoft.FlightSimulator.SimConnect.SIMCONNECT_PERIOD]::SECOND, 0, 0, 0, 0);
+    foreach ($eventId in [Enum]::GetValues([EventId])) {
+        $global:fsx.MapClientEventToSimEvent($eventId, $eventId.ToString())
+    }
+    foreach ($variable in $variables) {
+        $unit = $variable.GetAttribute('unit')
+        $global:fsx.AddToDataDefinition([FsxDataId]::Aircraft, $variable.name, $unit,
+            $dataTypes[$variable.type], 0, [Microsoft.FlightSimulator.SimConnect.SimConnect]::SIMCONNECT_UNUSED)
+    }
 
-$timer = New-Object System.Timers.Timer
-$timer.Interval = 1000
-$timer.AutoReset = $true
-Register-ObjectEvent -InputObject $timer -EventName Elapsed -Action { $global:fsx.ReceiveMessage() } | out-null
-$timer.Start()
+    $method = $global:fsx.GetType().GetMethod('RegisterDataDefineStruct').MakeGenericMethod([Struct1])
+    $method.Invoke($global:fsx, @([FsxDataId]::Aircraft))
+    $global:fsx.RequestDataOnSimObject([FsxDataId]::Aircraft, [FsxDataId]::Aircraft,
+        [Microsoft.FlightSimulator.SimConnect.SimConnect]::SIMCONNECT_OBJECT_ID_USER,
+        [Microsoft.FlightSimulator.SimConnect.SIMCONNECT_PERIOD]::SECOND, 0, 0, 0, 0)
 
-if ($global:fsxError) {
-    $timer.Stop()
-    $global:fsx.Dispose()
-    throw 'Error: fsx.xml: There is at least one variable that SIMCONNECT does not recognize'
+    $global:fsxTimer = [System.Timers.Timer]::new(100)
+    Register-ObjectEvent -InputObject $global:fsxTimer -EventName Elapsed -SourceIdentifier Fsx.SimConnect.Poll -ErrorAction Stop -Action {
+        if ($global:fsxConnected) {
+            try {
+                $global:fsx.ReceiveMessage()
+            }
+            catch {
+                $global:fsxError = $true
+                $global:fsxConnected = $false
+                $global:sim = $null
+                $Sender.Stop()
+                Write-Warning "SimConnect receive failed: $_"
+            }
+            if (-not $global:fsxConnected) { $Sender.Stop() }
+        }
+    } | Out-Null
+    $global:fsxConnected = $true
+    $global:fsxTimer.Start()
 }
-
-# Example transmit
-# Set Autopilot altitude reference in feet
-# transmit -eventId AP_ALT_VAR_SET_ENGLISH -param 4000
-
-# Print simulation variables
-# $global:sim
-
-# Print altitude
-# $global:sim.altitude
+catch {
+    disconnect-fsx
+    throw "Unable to start SimConnect. Make sure Microsoft Flight Simulator is running. $($_.Exception.Message)"
+}

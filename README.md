@@ -1,99 +1,52 @@
-Microsoft Flight Simulator (FSX) RESTful API
-============================================
+# Microsoft Flight Simulator REST API
 
-Provides easy to use interfaces to FSX via SIMCONNECT:
+Read aircraft telemetry and send aircraft controls through SimConnect using PowerShell or HTTP. The same client targets Microsoft Flight Simulator 2020 and Microsoft Flight Simulator 2024 through the MSFS 2020 SimConnect SDK. Microsoft documents this compatibility in the [MSFS 2024 SimConnect SDK](https://docs.flightsimulator.com/msfs2024/retail/programming-apis/simconnect/simconnect-sdk/).
 
-* PowerShell scripts
-* AJAX from Javascript within browser for rich GUI apps that can run on any device (including tablets!)
-* Languages such as Ruby, Python, Java, c#, PERL that make it easy to consume RESTful API
+- **MSFS 2020** was verified live with telemetry, a heading bug command, and the aircraft map using Windows PowerShell 5.1 and PowerShell 7.
+- **MSFS 2024** uses Microsoft's documented compatibility mode for 2020 SimConnect clients. Live verification is pending.
 
-FEATURES
---------
-* Open source
-* Pure PowerShell with no dependencies
-* Micro web server in PowerShell; IIS not required
-* Control aircraft from tablets, smart phones, PC, Mac
-* Use multiple devices at once (no limit)
-* Very easy to develop your own apps using PowerShell, HTML + Javascript or any language that can consume RESTful API
-* No tools required to extend and customize. All you need is Notepad
+## Setup
 
-REQUIRES
---------
-* PowerShell v3 or higher
-* FSX SP2
-* .Net 4.5 or higher
+1. Install the [MSFS 2020 SDK](https://docs.flightsimulator.com/html/Introduction/SDK_Overview.htm) on the PC running the simulator. The scripts use both the managed and native x64 SimConnect DLLs from that SDK. Set the SDK installer's **MSFS_SDK** environment variable to the SDK root if it is missing, or pass **-SdkPath** when starting a script.
+2. Open 64-bit Windows PowerShell 5.1 or PowerShell 7 and change to the repository folder.
+3. Start MSFS 2020 or MSFS 2024 and load an aircraft.
 
-INSTALL
--------
+Use the MSFS 2020 SDK for either simulator. The default local server requires no inbound firewall rule.
 
-1. Copy everything to any folder
+## PowerShell
 
-2. If you are running Windows Vista or better from an administratively privileged command prompt run the following command after substituting DOMAIN\USER with your domain name and user ID:
-   
-   netsh http add urlacl url=http://+:8000/ user=DOMAIN\USER
-   
-   The url should exactly match the url provided to listener.prefixes.add in the script. For other operating systems please refer to:
-   
-   http://msdn.microsoft.com/en-us/library/ms733768.aspx
-    
-3. Allow inbound TCP connections to port 8000 from your network in Windows firewall
+Dot-source the connection script to make **transmit** and **disconnect-fsx** available in your session.
 
-4. If you are running 64 bit OS, start the 32 bit (x86) version of PowerShell with administrative privileges. If you are running 32 bit OS, start PowerShell with administrative privileges and execute the following command on PowerShell prompt:
-    
-   set-executionpolicy bypass
-    
-  This will allow 32 bit PowerShell scripts to run on your system unrestricted. If you get access denied error    while running this command you are not running PowerShell in administratively privileged mode.
+~~~powershell
+. .\fsxSimconnect.ps1
+Start-Sleep -Seconds 2
+$global:sim
+transmit -eventId HEADING_BUG_SET -param 270
+disconnect-fsx
+~~~
 
-USAGE
------
-Start FSX. Now run the scripts. On 64 bit OS use the 32 bit (x86) version of PowerShell. This is because SIMCONNECT library and FSX are 32 bit apps.
+To choose an SDK explicitly, run **. .\fsxSimconnect.ps1 -SdkPath 'C:\MSFS SDK'**. Telemetry refreshes about once per second. SimConnect warnings can be read with **Get-Job -Name Fsx.SimConnect.Poll | Receive-Job** while the connection is active.
 
-* fsxSimConnect.ps1
+**Demo-AutoTakeOff-B737.ps1** is the original aircraft-specific demo. Its sequence requires a compatible Boeing 737-800 and depends on the aircraft's autopilot and autothrottle event support.
 
-   This script provides the interface to FSX via SIMCONNECT and is the basis for all other scripts
-    
-* fsxWebServer.ps1
+## HTTP API
 
-   This script is a micro web server that serves SIMCONNECT over a RESTful API.
-   * HTTP GET to /getall gets value of simulation variables configured in fsx.xml in JSON format
-   * HTTP POST to /cmd allows transmission of events to FSX used to control user aircraft. The HTTP header must have Content-Type set to application/json. The body must be a JSON object as follows:
+Start the server from the repository folder.
 
-```
-   {"cmd":<name of eventid to send to FSX per fsx.xml>}
+~~~powershell
+.\fsxWebServer.ps1
+~~~
 
-      or
+- **GET /getall** returns the configured telemetry as JSON. The server returns HTTP 503 while it waits for the first sample.
+- **POST /cmd** submits an event listed in **fsx.xml**. Send a JSON object with **cmd** and an optional signed 32-bit **param** that defaults to zero. HTTP 200 means SimConnect accepted the call locally. Aircraft support determines which events take effect.
+- **GET /end** or **POST /end** stops the web server.
+- **GET /** or **GET /googleMaps.html** displays the live aircraft map. The map uses Leaflet and OpenStreetMap and needs internet access for map tiles.
 
-   {"cmd":<name of eventid to send to FSX per fsx.xml>, "param":<parameter that needs to be sent with the command>}
+~~~powershell
+Invoke-RestMethod 'http://localhost:8000/getall'
+Invoke-RestMethod 'http://localhost:8000/cmd' -Method Post -ContentType 'application/json' -Body '{"cmd":"HEADING_BUG_SET","param":270}'
+~~~
 
-   Turn on Autopilot: {"cmd":"AUTOPILOT_ON'}
-   Set autopilot ALT reference to 3000ft:  {"cmd":"AP_ALT_VAR_SET_ENGLISH", "param":3000}
-   Release left brake: {"cmd":"AXIS_LEFT_BRAKE_SET", "param":-16383}
-```
+The default listener is **http://localhost:8000/**. To use another device, bind to a LAN address with **-ListenPrefix 'http://192.168.1.10:8000/'**, substituting the simulator PC's address. Windows may require a matching HTTP URL reservation and an inbound firewall rule. The API has no authentication. Use a trusted network and limit access to the intended devices.
 
-To test the RESTful interface you can use the Chrome browser with the "Simple REST Client" plugin available free from Chrome market place. On the computer where the script is running start Chrome, and start the Simple REST Client:
-    
-    URL: http://localhost:8000/getall
-    Method: GET
-
-You should see all the simulation variable values such as altitude of user aircraft etc. You can add or remove simulation variables (there are hundreds) in the fsx.xml file. You will have to restart the script whenever you make changes to the fsx.xml file.
-
-You can also send a command to FSX from Chrome Simple REST Client.
-
-    URL: http://localhost:8000/cmd
-    Method: POST
-    Headers: Content-type: application/json (the space between : and application is important)
-    Data: {"cmd":"AUTOPILOT_ON"}
-
-Press Send. The Autopilot on your aircraft should be engaged. To turn it off send AUTOPILOT_OFF. Look at the fsx.xml event IDs to see what commands you can send. You can add more events to fsx.xml.
-
-* googleMaps.html
-   
-   This Javascript app is a demonstration of how the RESTful API can be consumed in a browser to build great UI apps that can run on any device. This app shows the position of user aircraft on Google Maps refreshed every second. Hover above the plane icon to see the aircraft's true heading, altitude in feet, and indicated airspeed in knots. To use this application open the following URL from a browser that supports HTML5:
-
-```   
-   http://localhost:8000/googleMaps.html
-
-   or
-   
-   http://<ip address of computer running script>:8000/googleMaps.html
-```
+Edit **fsx.xml** to choose simulation variables and events. Start a fresh PowerShell session after editing the configuration so the generated telemetry structure and event IDs match the file. See the [MSFS simulation variables](https://docs.flightsimulator.com/html/Programming_Tools/SimVars/Simulation_Variables.htm) and [event IDs](https://docs.flightsimulator.com/html/Programming_Tools/Event_IDs/Event_IDs.htm) for names and units.
