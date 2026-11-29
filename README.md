@@ -27,7 +27,15 @@ disconnect-fsx
 
 To choose an SDK explicitly, run **. .\fsxSimconnect.ps1 -SdkPath 'C:\MSFS SDK'**. Telemetry refreshes about once per second. SimConnect warnings can be read with **Get-Job -Name Fsx.SimConnect.Poll | Receive-Job** while the connection is active.
 
-**Demo-AutoTakeOff-B737.ps1** is the original aircraft-specific demo. Its sequence requires a compatible Boeing 737-800 and depends on the aircraft's autopilot and autothrottle event support.
+## Cessna 172 takeoff demo
+
+Select the stock wheeled **Cessna 172 Skyhawk (G1000)** included in MSFS 2020 Standard. Start an unpaused flight from the departure runway in calm weather, with the aircraft lined up and stationary, engine running, flaps up, and autopilot off.
+
+~~~powershell
+.\Demo-AutoTakeOff-C172.ps1 -Verbose
+~~~
+
+The demo releases the parking brake, confirms both brakes are off, and applies takeoff power. It steers along the runway, rotates, and climbs before handing off to the G1000 at 800 ft AGL or higher. After handoff, the G1000 climbs in heading and flight-level-change modes toward about 1,500 ft above the departure runway. Take over the throttle after the handoff. Press Ctrl+C to stop the script and resume manual control if needed.
 
 ## HTTP API
 

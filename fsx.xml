@@ -54,6 +54,18 @@
     <var name="Brake Left Position" type="double"/>
     <var name="Brake Right Position" type="double"/>
 
+    <!-- C172 takeoff demo telemetry -->
+    <var name="Sim On Ground" type="int" unit="Bool"/>
+    <var name="On Any Runway" type="int" unit="Bool"/>
+    <var name="Ground Velocity" type="double" unit="knots"/>
+    <var name="Plane Alt Above Ground" type="double" unit="feet"/>
+    <var name="Plane Pitch Degrees" type="double" unit="degrees"/>
+    <var name="Plane Bank Degrees" type="double" unit="degrees"/>
+    <var name="Vertical Speed" type="double" unit="feet per minute"/>
+    <var name="Ambient Wind Velocity" type="double" unit="knots"/>
+    <var name="General Eng Combustion:1" type="int" unit="Bool"/>
+    <var name="Autopilot Flight Level Change" type="int" unit="Bool"/>
+
     <!-- Events. These are transmitted to Microsoft Flight Simulator to control the aircraft -->
 
     <eventid name="AUTOPILOT_ON"/>
@@ -93,6 +105,11 @@
     <eventid name="NAV1_RADIO_SWAP"/>
     <eventid name="VOR1_SET"/>
     <eventid name="THROTTLE_SET"/>
+    <eventid name="AXIS_ELEVATOR_SET"/>
+    <eventid name="AXIS_AILERONS_SET"/>
+    <eventid name="AXIS_RUDDER_SET"/>
+    <eventid name="PARKING_BRAKE_SET"/>
+    <eventid name="FLIGHT_LEVEL_CHANGE_ON"/>
     <eventid name="AXIS_LEFT_BRAKE_SET"/>
     <eventid name="AXIS_RIGHT_BRAKE_SET"/>
     <eventid name="BRAKES"/>
